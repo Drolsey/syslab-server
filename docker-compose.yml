@@ -208,8 +208,8 @@ services:
       - postgres
 
   # Dynamic Maintenance (Next.js): the machine maintenance site built from client
-  # companies' AppSheet data. Its own database and user in "postgres", its own bucket
-  # and user in "minio", settings in its own .env. No ports published: cloudflared
+  # companies' AppSheet data. Its own database and user in "postgres", photos in its
+  # own "dm-storage" below, settings in its own .env. No ports published: cloudflared
   # reaches it over this network (maintenance.systemslab.app -->
   # http://dynamic-maintenance:3000). Applies its own database migrations on start.
   # Deploying: see README.md in /home/syslab/dynamic-maintenance.
@@ -220,7 +220,21 @@ services:
       - /home/syslab/dynamic-maintenance/.env
     depends_on:
       - postgres
-      - minio
+      - dm-storage
+
+  # Photo storage for Dynamic Maintenance only (S3 API on dm-storage:8333). SeaweedFS
+  # instead of "minio", because MinIO no longer publishes free images: this one can
+  # still be pulled when the box is rebuilt. Pinned by digest, the same image the app
+  # uses in local development. The access key lives in storage-s3.json next to the
+  # app's .env (not in git). No ports published; only containers on this network reach it.
+  # Its old bucket in "minio" was left in place as a fallback (moved 2026-11-24).
+  dm-storage:
+    image: chrislusf/seaweedfs@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
+    restart: unless-stopped
+    command: server -s3 -s3.config=/etc/seaweedfs/s3.json -dir=/data
+    volumes:
+      - dm-storage-data:/data
+      - /home/syslab/dynamic-maintenance/storage-s3.json:/etc/seaweedfs/s3.json:ro
 
   # Object storage for the Database Agent app's attachments and generated
   # report files -- currently in-memory there (BLOB_DRIVER unset), so every
@@ -333,6 +347,12 @@ services:
               capabilities: [gpu]
 
 volumes:
+  dm-storage-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /home/syslab/.dm-storage
   minio-data:
     driver: local
     driver_opts:
