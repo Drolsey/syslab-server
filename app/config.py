@@ -7,6 +7,8 @@ copy of the folder rather than a hunt through the code for hardcoded drive lette
 from __future__ import annotations
 
 import hmac
+import json
+import logging
 import os
 import re
 from pathlib import Path, PurePosixPath
@@ -208,6 +210,58 @@ GATEWAY_TOKENS = {t.strip() for t in _env("GATEWAY_TOKENS", "").split(",") if t.
 # purpose: this is a courtesy limit against a misbehaving caller, not the
 # real capacity control -- that is vLLM's own queue and continuous batching.
 GATEWAY_RATE_LIMIT_PER_MINUTE = int(_env("GATEWAY_RATE_LIMIT_PER_MINUTE", "60"))
+# Sys.Lab accounts (AWS Cognito, auth.systemslab.app) for the Meeting Minutes
+# desktop app: a signed-in user's ACCESS token is accepted beside GATEWAY_TOKENS
+# when all three are set. The pool is shared by every Sys.Lab product, so the
+# client ID and the group are what keep other products' users off the GPU.
+#   COGNITO_ISSUER             https://cognito-idp.<region>.amazonaws.com/<pool id>
+#   COGNITO_MINUTES_CLIENT_ID  the Meeting Minutes app client
+#   COGNITO_MINUTES_GROUP      the Cognito group allowed in, e.g. meeting-minutes
+COGNITO_ISSUER = _env("COGNITO_ISSUER", "").strip().rstrip("/")
+COGNITO_MINUTES_CLIENT_ID = _env("COGNITO_MINUTES_CLIENT_ID", "").strip()
+COGNITO_MINUTES_GROUP = _env("COGNITO_MINUTES_GROUP", "").strip()
+
+
+# The Meeting Minutes desktop app's live config, served without a token at
+# GET /v1/minutes/config (its repo's LIVE_UPDATES_PLAN.md, phase 6) together
+# with COGNITO_MINUTES_CLIENT_ID above, so the app and this gateway can never
+# disagree on the client ID. Public values only: every app user can read them.
+#   MINUTES_NOTICE_TEXT          a banner on the app's meeting list, plain text
+#   MINUTES_NOTICE_LEVEL         ok, warn or bad (anything else is warn)
+#   MINUTES_DEFAULT_GATEWAY_URL  an https:// address for users who never saved their own
+#   MINUTES_FEATURES             a JSON object of on/off switches, e.g. {"record": true}
+# A malformed value is left out with a warning, never a failed start: a typo
+# here must not take drafting down with it.
+def _minutes_level(raw: str) -> str:
+    if raw and raw not in {"ok", "warn", "bad"}:
+        logging.getLogger(__name__).warning("MINUTES_NOTICE_LEVEL=%r is not ok, warn or bad; using warn", raw)
+    return raw if raw in {"ok", "warn", "bad"} else "warn"
+
+
+def _minutes_url(raw: str) -> str:
+    if raw and not raw.startswith("https://"):
+        logging.getLogger(__name__).warning("MINUTES_DEFAULT_GATEWAY_URL is not an https:// address; left out")
+        return ""
+    return raw
+
+
+def _minutes_features(raw: str) -> dict[str, bool]:
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        value = None
+    if isinstance(value, dict) and all(isinstance(on, bool) for on in value.values()):
+        return value
+    logging.getLogger(__name__).warning("MINUTES_FEATURES is not a JSON object of true/false; left out")
+    return {}
+
+
+MINUTES_NOTICE_TEXT = _env("MINUTES_NOTICE_TEXT", "")
+MINUTES_NOTICE_LEVEL = _minutes_level(_env("MINUTES_NOTICE_LEVEL", ""))
+MINUTES_DEFAULT_GATEWAY_URL = _minutes_url(_env("MINUTES_DEFAULT_GATEWAY_URL", ""))
+MINUTES_FEATURES = _minutes_features(_env("MINUTES_FEATURES", ""))
 # What /v1/models advertises, and the only names a request may ask for. The
 # website pins an alias, never a raw model name (Section 13): changing the
 # served model is this one line, not a change on the website's side. The

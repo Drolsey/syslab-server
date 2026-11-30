@@ -24,21 +24,85 @@ from __future__ import annotations
 
 import json
 import time
+import urllib.request
 from collections import defaultdict
 from typing import Any, Iterator
 
+import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
 from app import llm
-from app.config import (GATEWAY_RATE_LIMIT_PER_MINUTE, GATEWAY_TOKENS,
-                        MODEL_ALIASES, tokens_equal)
+from app.config import (COGNITO_ISSUER, COGNITO_MINUTES_CLIENT_ID,
+                        COGNITO_MINUTES_GROUP, GATEWAY_RATE_LIMIT_PER_MINUTE,
+                        GATEWAY_TOKENS, MINUTES_DEFAULT_GATEWAY_URL,
+                        MINUTES_FEATURES, MINUTES_NOTICE_LEVEL,
+                        MINUTES_NOTICE_TEXT, MODEL_ALIASES, tokens_equal)
 
 router = APIRouter()
 
 _requests: dict[str, list[float]] = defaultdict(list)
 RATE_WINDOW_SECONDS = 60
+
+# The Cognito pool's signing keys by kid. Re-read at most once a minute, and
+# only for a kid not seen yet, so a caller sending made-up kids cannot turn
+# every request into a fetch from AWS.
+_jwks: dict[str, Any] = {"at": 0.0, "keys": {}}
+JWKS_REFRESH_SECONDS = 60
+
+
+def _cognito_configured() -> bool:
+    return bool(COGNITO_ISSUER and COGNITO_MINUTES_CLIENT_ID and COGNITO_MINUTES_GROUP)
+
+
+def _fetch_jwks(issuer: str) -> dict:
+    with urllib.request.urlopen(f"{issuer}/.well-known/jwks.json", timeout=5) as response:
+        return json.loads(response.read())
+
+
+def _signing_key(kid: str):
+    if kid not in _jwks["keys"] and time.time() - _jwks["at"] > JWKS_REFRESH_SECONDS:
+        _jwks["at"] = time.time()
+        try:
+            found = jwt.PyJWKSet.from_dict(_fetch_jwks(COGNITO_ISSUER))
+        except Exception as e:  # network, bad JSON, no usable key: say so, not "bad token"
+            raise HTTPException(503, "Could not read the Sys.Lab login's signing keys.") from e
+        _jwks["keys"] = {k.key_id: k for k in found.keys}
+    if not _jwks["keys"]:  # the last read failed and none ever worked: still the login's fault
+        raise HTTPException(503, "Could not read the Sys.Lab login's signing keys.")
+    return _jwks["keys"].get(kid)
+
+
+def _cognito_user(candidate: str) -> str:
+    """A Sys.Lab ACCESS token for the Meeting Minutes client, from a member of
+    its group. Returns the user's sub. 401 means "sign in again", 403 means
+    "signed in, but no access" -- the desktop app tells the user which."""
+    try:
+        kid = jwt.get_unverified_header(candidate).get("kid")
+    except jwt.InvalidTokenError:
+        raise HTTPException(401, "Invalid or missing bearer token.")
+    key = _signing_key(kid) if isinstance(kid, str) else None
+    if key is None:
+        raise HTTPException(401, "Invalid or missing bearer token.")
+    try:
+        claims = jwt.decode(
+            candidate,
+            key,
+            algorithms=["RS256"],  # pinned: never trust the token's own alg
+            issuer=COGNITO_ISSUER,
+            leeway=60,
+            # Cognito access tokens carry client_id, not aud; checked below.
+            options={"require": ["exp", "iss", "sub"], "verify_aud": False},
+        )
+    except jwt.InvalidTokenError:
+        raise HTTPException(401, "Invalid or missing bearer token.")
+    if claims.get("token_use") != "access" or claims.get("client_id") != COGNITO_MINUTES_CLIENT_ID:
+        raise HTTPException(401, "Invalid or missing bearer token.")
+    groups = claims.get("cognito:groups")
+    if not isinstance(groups, list) or COGNITO_MINUTES_GROUP not in groups:
+        raise HTTPException(403, "This Sys.Lab account has no Meeting Minutes access.")
+    return claims["sub"]
 
 
 class ChatCompletionRequest(BaseModel):
@@ -66,12 +130,15 @@ def _enforce_rate_limit(token: str) -> None:
 
 
 def require_gateway_token(request: Request) -> str:
-    """Applied to every route in this router. Returns the token, for rate limiting.
+    """Applied to every route in this router. Returns the rate-limit key: the
+    static token, or "cognito:<sub>" for a Sys.Lab user, so one person shares
+    one bucket however many access tokens they refresh through.
 
     Deliberately does not call context.set_tenant or anything like it: there
-    is no tenant here, by design, and there must never be one.
+    is no tenant here, by design, and there must never be one. A Sys.Lab
+    user's sub is a person, not a tenant, and is used for the limit only.
     """
-    if not GATEWAY_TOKENS:
+    if not GATEWAY_TOKENS and not _cognito_configured():
         raise HTTPException(
             503,
             "The inference plane has no tokens configured. Set GATEWAY_TOKENS in .env.",
@@ -84,10 +151,16 @@ def require_gateway_token(request: Request) -> str:
     # hmac.compare_digest directly: compare_digest RAISES on a str holding
     # non-ASCII, so one accented letter in a bearer token used to reach a 500
     # from a caller who had not authenticated. Found in Step 4.0.
-    if not candidate or not any(tokens_equal(candidate, t) for t in GATEWAY_TOKENS):
+    if not candidate:
         raise HTTPException(401, "Invalid or missing bearer token.")
-    _enforce_rate_limit(candidate)
-    return candidate
+    if any(tokens_equal(candidate, t) for t in GATEWAY_TOKENS):
+        key = candidate
+    elif _cognito_configured() and candidate.count(".") == 2:
+        key = f"cognito:{_cognito_user(candidate)}"
+    else:
+        raise HTTPException(401, "Invalid or missing bearer token.")
+    _enforce_rate_limit(key)
+    return key
 
 
 def _clamp_output_budget(payload: dict[str, Any], real_model: str) -> None:
@@ -166,6 +239,29 @@ def list_models() -> dict:
             for alias in MODEL_ALIASES
         ],
     }
+
+
+@router.get("/v1/minutes/config")
+def minutes_config() -> dict:
+    """The Meeting Minutes desktop app's live config, read at start-up and hourly.
+
+    No token, on purpose: a copy that is not signed in yet needs the client ID
+    in order to sign in, and every value here is public (an installer could
+    carry it). No rate limit either: answering costs no more than refusing
+    would. Settings only -- no tenant, no storage -- so the isolation this file
+    keeps is untouched. The client ID is offered only while accounts are fully
+    configured, so the app never shows a sign-in this gateway would refuse.
+    """
+    values: dict[str, Any] = {}
+    if _cognito_configured():
+        values["cognito_client_id"] = COGNITO_MINUTES_CLIENT_ID
+    if MINUTES_NOTICE_TEXT:
+        values["notice"] = {"text": MINUTES_NOTICE_TEXT, "level": MINUTES_NOTICE_LEVEL}
+    if MINUTES_DEFAULT_GATEWAY_URL:
+        values["default_gateway_url"] = MINUTES_DEFAULT_GATEWAY_URL
+    if MINUTES_FEATURES:
+        values["features"] = MINUTES_FEATURES
+    return {"values": values}
 
 
 def _relabel_stream(response, alias: str) -> Iterator[str]:

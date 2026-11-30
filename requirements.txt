@@ -43,6 +43,7 @@ fastapi==0.115.4
 uvicorn[standard]==0.32.0
 python-multipart==0.0.12
 python-dotenv==1.0.1
+PyJWT[crypto]==2.15.1     # MIT -- Sys.Lab (Cognito) access tokens on /v1, app/gateway.py
 
 # Optional: read-only access to a customer PostgreSQL database
 psycopg[binary]==3.2.3
