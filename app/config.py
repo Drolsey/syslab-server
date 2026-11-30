@@ -208,6 +208,16 @@ GATEWAY_TOKENS = {t.strip() for t in _env("GATEWAY_TOKENS", "").split(",") if t.
 # purpose: this is a courtesy limit against a misbehaving caller, not the
 # real capacity control -- that is vLLM's own queue and continuous batching.
 GATEWAY_RATE_LIMIT_PER_MINUTE = int(_env("GATEWAY_RATE_LIMIT_PER_MINUTE", "60"))
+# Sys.Lab accounts (AWS Cognito, auth.systemslab.app) for the Meeting Minutes
+# desktop app: a signed-in user's ACCESS token is accepted beside GATEWAY_TOKENS
+# when all three are set. The pool is shared by every Sys.Lab product, so the
+# client ID and the group are what keep other products' users off the GPU.
+#   COGNITO_ISSUER             https://cognito-idp.<region>.amazonaws.com/<pool id>
+#   COGNITO_MINUTES_CLIENT_ID  the Meeting Minutes app client
+#   COGNITO_MINUTES_GROUP      the Cognito group allowed in, e.g. meeting-minutes
+COGNITO_ISSUER = _env("COGNITO_ISSUER", "").strip().rstrip("/")
+COGNITO_MINUTES_CLIENT_ID = _env("COGNITO_MINUTES_CLIENT_ID", "").strip()
+COGNITO_MINUTES_GROUP = _env("COGNITO_MINUTES_GROUP", "").strip()
 # What /v1/models advertises, and the only names a request may ask for. The
 # website pins an alias, never a raw model name (Section 13): changing the
 # served model is this one line, not a change on the website's side. The
