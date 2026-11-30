@@ -36,7 +36,9 @@ from pydantic import BaseModel, ConfigDict
 from app import llm
 from app.config import (COGNITO_ISSUER, COGNITO_MINUTES_CLIENT_ID,
                         COGNITO_MINUTES_GROUP, GATEWAY_RATE_LIMIT_PER_MINUTE,
-                        GATEWAY_TOKENS, MODEL_ALIASES, tokens_equal)
+                        GATEWAY_TOKENS, MINUTES_DEFAULT_GATEWAY_URL,
+                        MINUTES_FEATURES, MINUTES_NOTICE_LEVEL,
+                        MINUTES_NOTICE_TEXT, MODEL_ALIASES, tokens_equal)
 
 router = APIRouter()
 
@@ -237,6 +239,29 @@ def list_models() -> dict:
             for alias in MODEL_ALIASES
         ],
     }
+
+
+@router.get("/v1/minutes/config")
+def minutes_config() -> dict:
+    """The Meeting Minutes desktop app's live config, read at start-up and hourly.
+
+    No token, on purpose: a copy that is not signed in yet needs the client ID
+    in order to sign in, and every value here is public (an installer could
+    carry it). No rate limit either: answering costs no more than refusing
+    would. Settings only -- no tenant, no storage -- so the isolation this file
+    keeps is untouched. The client ID is offered only while accounts are fully
+    configured, so the app never shows a sign-in this gateway would refuse.
+    """
+    values: dict[str, Any] = {}
+    if _cognito_configured():
+        values["cognito_client_id"] = COGNITO_MINUTES_CLIENT_ID
+    if MINUTES_NOTICE_TEXT:
+        values["notice"] = {"text": MINUTES_NOTICE_TEXT, "level": MINUTES_NOTICE_LEVEL}
+    if MINUTES_DEFAULT_GATEWAY_URL:
+        values["default_gateway_url"] = MINUTES_DEFAULT_GATEWAY_URL
+    if MINUTES_FEATURES:
+        values["features"] = MINUTES_FEATURES
+    return {"values": values}
 
 
 def _relabel_stream(response, alias: str) -> Iterator[str]:
