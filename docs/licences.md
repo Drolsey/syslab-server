@@ -51,6 +51,7 @@ one and has not been read from source for this project.
 | uvicorn | 0.32.0 | BSD-3-Clause | unverified |
 | python-multipart | 0.0.12 | Apache-2.0 | unverified |
 | python-dotenv | 1.0.1 | BSD-3-Clause | unverified |
+| PyJWT (with `cryptography` 50.0.2) | 2.15.1 | MIT (cryptography: Apache-2.0 / BSD-3-Clause) | unverified |
 | openpyxl | 3.1.5 | MIT | unverified |
 | reportlab | 4.2.5 | BSD-3-Clause | unverified |
 | psycopg (binary) | 3.2.3 | LGPL-3.0 | unverified, see note |
