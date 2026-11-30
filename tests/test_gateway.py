@@ -238,6 +238,66 @@ def test_one_user_shares_one_rate_limit_across_access_tokens(cognito, stranger, 
     assert ask_with(stranger, access_token(sub="user-2")).status_code == 200
 
 
+# --- the Meeting Minutes app's live config ---------------------------------
+# Public on purpose (a copy that is not signed in needs the client ID to sign
+# in), and built from settings only.
+
+@pytest.fixture
+def minutes(monkeypatch):
+    """Every MINUTES_* setting off, whatever .env says. Returns a setter."""
+    for name, off in [("MINUTES_NOTICE_TEXT", ""), ("MINUTES_NOTICE_LEVEL", "warn"),
+                      ("MINUTES_DEFAULT_GATEWAY_URL", ""), ("MINUTES_FEATURES", {})]:
+        monkeypatch.setattr(gateway, name, off)
+    return lambda name, value: monkeypatch.setattr(gateway, name, value)
+
+
+def test_the_minutes_config_needs_no_token_and_is_empty_when_nothing_is_set(minutes, stranger):
+    response = stranger.get("/v1/minutes/config")
+    assert response.status_code == 200
+    assert response.json() == {"values": {}}
+
+
+def test_each_minutes_setting_reaches_its_key(minutes, cognito, stranger):
+    minutes("MINUTES_NOTICE_TEXT", "The gateway is down for maintenance tonight.")
+    minutes("MINUTES_NOTICE_LEVEL", "bad")
+    minutes("MINUTES_DEFAULT_GATEWAY_URL", "https://ai.example.com/v1")
+    minutes("MINUTES_FEATURES", {"record": False})
+    response = stranger.get("/v1/minutes/config")
+    assert response.json() == {"values": {
+        "cognito_client_id": MINUTES_CLIENT,
+        "notice": {"text": "The gateway is down for maintenance tonight.", "level": "bad"},
+        "default_gateway_url": "https://ai.example.com/v1",
+        "features": {"record": False},
+    }}
+    assert GATEWAY_TOKEN not in response.text
+
+
+def test_the_client_id_is_offered_only_while_accounts_are_fully_on(minutes, stranger, monkeypatch):
+    # Client ID set, issuer not (the autouse fixture clears it): this gateway would
+    # refuse the tokens, so the app must not be told to show a sign-in.
+    monkeypatch.setattr(gateway, "COGNITO_MINUTES_CLIENT_ID", MINUTES_CLIENT)
+    assert "cognito_client_id" not in stranger.get("/v1/minutes/config").json()["values"]
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("", {}),
+    ('{"record": true, "live": false}', {"record": True, "live": False}),
+    ("not json", {}),
+    ("[true]", {}),
+    ('{"record": 1}', {}),
+])
+def test_malformed_minutes_features_are_left_out(raw, expected):
+    assert config._minutes_features(raw) == expected
+
+
+def test_a_bad_minutes_level_becomes_warn_and_a_plain_http_default_is_left_out():
+    assert config._minutes_level("bad") == "bad"
+    assert config._minutes_level("loud") == "warn"
+    assert config._minutes_level("") == "warn"
+    assert config._minutes_url("https://ai.example.com/v1") == "https://ai.example.com/v1"
+    assert config._minutes_url("http://ai.example.com/v1") == ""
+
+
 # --- aliases --------------------------------------------------------------
 
 def test_models_advertises_the_alias_not_the_real_name(client):
