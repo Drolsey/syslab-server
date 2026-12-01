@@ -218,9 +218,15 @@ GATEWAY_RATE_LIMIT_PER_MINUTE = int(_env("GATEWAY_RATE_LIMIT_PER_MINUTE", "60"))
 #   COGNITO_ISSUER             https://cognito-idp.<region>.amazonaws.com/<pool id>
 #   COGNITO_MINUTES_CLIENT_ID  the Meeting Minutes app client
 #   COGNITO_MINUTES_GROUP      optional: only this Cognito group is let in
+# The app signs in through this gateway's /v1/minutes/oauth2/token and /revoke,
+# which add the client secret, so the secret never ships in the installer:
+#   COGNITO_DOMAIN                 the hosted login, e.g. https://auth.systemslab.app
+#   COGNITO_MINUTES_CLIENT_SECRET  the app client's secret (empty for a public client)
 COGNITO_ISSUER = _env("COGNITO_ISSUER", "").strip().rstrip("/")
 COGNITO_MINUTES_CLIENT_ID = _env("COGNITO_MINUTES_CLIENT_ID", "").strip()
 COGNITO_MINUTES_GROUP = _env("COGNITO_MINUTES_GROUP", "").strip()
+COGNITO_DOMAIN = _env("COGNITO_DOMAIN", "").strip().rstrip("/")
+COGNITO_MINUTES_CLIENT_SECRET = _env("COGNITO_MINUTES_CLIENT_SECRET", "").strip()
 
 
 # The Meeting Minutes desktop app's live config, served without a token at

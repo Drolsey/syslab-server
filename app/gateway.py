@@ -22,19 +22,25 @@ never has to change when the served model does (Section 13).
 
 from __future__ import annotations
 
+import base64
 import json
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from collections import defaultdict
 from typing import Any, Iterator
 
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict
 
 from app import llm
-from app.config import (COGNITO_ISSUER, COGNITO_MINUTES_CLIENT_ID,
+from app.config import (COGNITO_DOMAIN, COGNITO_ISSUER,
+                        COGNITO_MINUTES_CLIENT_ID,
+                        COGNITO_MINUTES_CLIENT_SECRET,
                         COGNITO_MINUTES_GROUP, GATEWAY_RATE_LIMIT_PER_MINUTE,
                         GATEWAY_TOKENS, MINUTES_DEFAULT_GATEWAY_URL,
                         MINUTES_FEATURES, MINUTES_NOTICE_LEVEL,
@@ -253,7 +259,7 @@ def minutes_config() -> dict:
     configured, so the app never shows a sign-in this gateway would refuse.
     """
     values: dict[str, Any] = {}
-    if _cognito_configured():
+    if _cognito_configured() and COGNITO_DOMAIN:
         values["cognito_client_id"] = COGNITO_MINUTES_CLIENT_ID
     if MINUTES_NOTICE_TEXT:
         values["notice"] = {"text": MINUTES_NOTICE_TEXT, "level": MINUTES_NOTICE_LEVEL}
@@ -262,6 +268,54 @@ def minutes_config() -> dict:
     if MINUTES_FEATURES:
         values["features"] = MINUTES_FEATURES
     return {"values": values}
+
+
+# What the app may send to each Cognito endpoint. Anything else is dropped, and
+# client_id is always this gateway's own, so the broker can only ever act for
+# the Meeting Minutes client.
+_BROKER_FIELDS = {
+    "token": {"grant_type", "code", "redirect_uri", "code_verifier", "refresh_token"},
+    "revoke": {"token"},
+}
+_BROKER_GRANTS = {"authorization_code", "refresh_token"}
+
+
+def _cognito_post(url: str, body: bytes, headers: dict[str, str]) -> tuple[int, bytes, str]:
+    request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return response.status, response.read(), response.headers.get("Content-Type", "application/json")
+    except urllib.error.HTTPError as refused:  # Cognito's own answer, e.g. invalid_grant: pass it on
+        return refused.code, refused.read(), refused.headers.get("Content-Type", "application/json")
+    except (urllib.error.URLError, TimeoutError):
+        raise HTTPException(502, "The Sys.Lab login could not be reached.")
+
+
+@router.post("/v1/minutes/oauth2/{endpoint}")
+async def minutes_oauth(endpoint: str, request: Request) -> Response:
+    """The Meeting Minutes app's code exchange, refresh and revoke, with the
+    client secret added here so it never ships in the installer.
+
+    No gateway token, like Cognito's own endpoint: the caller proves itself with
+    the PKCE verifier or the refresh token, which Cognito checks. The answer is
+    Cognito's, status and body, never logged: it carries the user's tokens.
+    shortcut: no rate limit of our own (Cognito throttles its token endpoint);
+    add one keyed on the client address if this endpoint is ever abused.
+    """
+    if endpoint not in _BROKER_FIELDS or not (_cognito_configured() and COGNITO_DOMAIN):
+        raise HTTPException(404, "Not found.")
+    form = await request.form()
+    fields = {name: str(value) for name, value in form.items() if name in _BROKER_FIELDS[endpoint]}
+    if endpoint == "token" and fields.get("grant_type") not in _BROKER_GRANTS:
+        return JSONResponse({"error": "unsupported_grant_type"}, status_code=400)
+    fields["client_id"] = COGNITO_MINUTES_CLIENT_ID
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    if COGNITO_MINUTES_CLIENT_SECRET:
+        pair = f"{COGNITO_MINUTES_CLIENT_ID}:{COGNITO_MINUTES_CLIENT_SECRET}".encode()
+        headers["Authorization"] = "Basic " + base64.b64encode(pair).decode()
+    status, body, content_type = await run_in_threadpool(
+        _cognito_post, f"{COGNITO_DOMAIN}/oauth2/{endpoint}", urllib.parse.urlencode(fields).encode(), headers)
+    return Response(body, status_code=status, media_type=content_type, headers={"Cache-Control": "no-store"})
 
 
 def _relabel_stream(response, alias: str) -> Iterator[str]:
