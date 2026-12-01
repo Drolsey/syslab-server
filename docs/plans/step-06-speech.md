@@ -1,6 +1,6 @@
 # Step 6: Speech to text, for the Meeting Minutes phone app
 
-Status: **BUILT AND MEASURED ON A DEV PC, 1 December 2026; not deployed.** Text to speech is
+Status: **DEPLOYED AND WORKING THROUGH THE TUNNEL, 1 December 2026.** Text to speech is
 not part of this and has no plan yet.
 
 The Meeting Minutes phone app runs in Expo Go, which cannot run whisper on the phone, so on
@@ -69,8 +69,14 @@ Same accuracy as the desktop, and slower on this PC by about a quarter. The full
 ran alongside the IB4005 runs, so those two times are a little high; the 60-minute run had
 the machine to itself. syslab's 9950X should be faster: whisper.cpp `base.en` took 53 s on
 IB4005 there (`benchmarks/RESULTS.md`), against 113 s here. A 2-hour recording is therefore
-roughly 4-8 minutes, which is why the answer keeps the connection alive (below). Measure
-once on syslab after deploying, and try `WHISPER_THREADS = 16` there if the time matters.
+roughly 4-8 minutes, which is why the answer keeps the connection alive (below).
+
+**On syslab, 1 December, through `https://ai.systemslab.app` (Cloudflare tunnel), 8 threads:**
+IB4005 (33:39, 16 MB m4a) in **74 s** end to end, upload included: about 27x real time, twice
+this PC. A 2-hour recording is therefore about 4.5 minutes. The 2-minute clip's text matched
+the dev PC's; segment times came back on whole seconds there (4000, 10000, ...) where the PC
+gave 3880, 9240, ... -- same model and revision, so presumably CTranslate2's int8 kernels on
+Zen 5; harmless for the app, which only orders and stamps by them.
 
 ## Deploying
 
@@ -92,7 +98,8 @@ once on syslab after deploying, and try `WHISPER_THREADS = 16` there if the time
   Cloudflare cuts a request whose origin sends nothing for 100 s (error 524), so once the
   checks pass the answer is a 200 that sends one space every 15 s, then the JSON (leading
   whitespace is valid JSON; the app's `JSON.parse` takes it). `Cache-Control: no-transform`
-  stops Cloudflare compressing, and so buffering, those spaces. **Not yet tried through the
-  real tunnel**: check it with a 10-minute recording after deploying. The cost: a failure
+  stops Cloudflare compressing, and so buffering, those spaces. Seen working through the
+  tunnel on 1 December (3 spaces before the JSON on the 74 s run), but that run ended
+  before 100 s, so a request **past** the limit is still unproven: try a 60-minute file. The cost: a failure
   during transcription can no longer change the status, so the app sees a cut-off body
   ("could not read") rather than a `detail`.
