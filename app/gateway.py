@@ -23,7 +23,11 @@ never has to change when the served model does (Section 13).
 from __future__ import annotations
 
 import base64
+import concurrent.futures
+import functools
 import json
+import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -31,8 +35,10 @@ import urllib.request
 from collections import defaultdict
 from typing import Any, Iterator
 
+import av
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
+from faster_whisper import WhisperModel, decode_audio
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict
@@ -376,3 +382,95 @@ def chat_completions(body: ChatCompletionRequest):
         return JSONResponse(result)
 
     return StreamingResponse(_relabel_stream(response, alias), media_type="text/event-stream")
+
+
+# Speech for the Meeting Minutes phone app, which cannot run whisper itself.
+# docs/plans/step-06-speech.md has why it is faster-whisper on the CPU.
+WHISPER_MODEL = "Systran/faster-whisper-base.en"
+WHISPER_REVISION = "3d3d5dee26484f91867d81cb899cfcf72b96be6c"
+WHISPER_THREADS = 8
+MAX_RECORDING_SECONDS = 2 * 60 * 60
+KEEPALIVE_SECONDS = 15
+_transcribing = threading.Lock()
+_speech = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+
+
+@functools.cache
+def _whisper() -> WhisperModel:
+    return WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8",
+                        cpu_threads=WHISPER_THREADS, revision=WHISPER_REVISION)
+
+
+def _vocabulary_prompt(vocabulary: str) -> str | None:
+    """The app's Vocabulary setting as one line, as the desktop app sends it to whisper.cpp."""
+    terms = [t.strip() for t in re.split(r"[,\n;]", vocabulary) if t.strip()]
+    return f"{', '.join(terms)}." if terms else None
+
+
+def _transcribe(audio, vocabulary: str | None, carry_text: bool) -> list[dict]:
+    # hotwords, not initial_prompt: it goes into every 30 s window, like whisper.cpp's --carry-initial-prompt.
+    segments, _ = _whisper().transcribe(audio, language="en", hotwords=vocabulary,
+                                        condition_on_previous_text=carry_text)
+    return [{"start_ms": round(s.start * 1000), "end_ms": round(s.end * 1000), "text": s.text.strip()}
+            for s in segments]
+
+
+def _looping(rows: list[dict]) -> bool:
+    """whisper's known failure: the same line of three or more words, five or more times in a row."""
+    return any(len(rows[i]["text"].split()) >= 3 and all(r["text"] == rows[i]["text"] for r in rows[i:i + 5])
+               for i in range(len(rows) - 4))
+
+
+def _transcribe_once(audio, vocabulary: str | None) -> list[dict]:
+    try:
+        rows = _transcribe(audio, vocabulary, carry_text=True)
+        if _looping(rows):
+            # The desktop retries with another thread count; here the usual cure for a loop is used instead:
+            # not feeding whisper its own last lines.
+            rows = _transcribe(audio, vocabulary, carry_text=False)
+        return rows
+    finally:
+        _transcribing.release()
+
+
+def _answer_when_done(work: concurrent.futures.Future) -> Iterator[bytes]:
+    """Spaces until the transcript is ready, then the JSON. Cloudflare drops a request
+    whose origin sends nothing for 100 s (error 524), and an hour of audio takes longer;
+    leading whitespace is valid JSON, so the answer is still a plain JSON body."""
+    while True:
+        try:
+            rows = work.result(timeout=KEEPALIVE_SECONDS)
+            break
+        except TimeoutError:
+            yield b" "
+    yield json.dumps({"segments": rows}).encode()
+
+
+@router.post("/v1/minutes/transcribe", dependencies=[Depends(require_gateway_token)])
+def minutes_transcribe(file: UploadFile, prompt: str = Form("")):
+    """One recording from the phone app to timed lines. One at a time: a second
+    caller gets 503 rather than slowing both. The upload is a temporary file that
+    is gone once closed, after decoding, whatever the outcome; no transcript text is logged."""
+    if not _transcribing.acquire(blocking=False):
+        file.file.close()
+        raise HTTPException(503, "Another recording is being transcribed. Try again in a few minutes.")
+    try:
+        try:
+            with av.open(file.file, "r") as container:  # the stated length first, before decoding hours of audio
+                stated = (container.duration or 0) / av.time_base
+            file.file.seek(0)
+            audio = decode_audio(file.file) if stated <= MAX_RECORDING_SECONDS else None
+        except (av.error.FFmpegError, IndexError):  # nothing PyAV can read, or no audio stream in it
+            raise HTTPException(415, "This file could not be read as audio.")
+        # decoded length too (16 kHz), for files that do not state theirs
+        if audio is None or len(audio) > MAX_RECORDING_SECONDS * 16000:
+            raise HTTPException(413, "Recordings over 2 hours cannot be transcribed.")
+        work = _speech.submit(_transcribe_once, audio, _vocabulary_prompt(prompt))  # releases the lock when done
+    except BaseException:
+        _transcribing.release()
+        raise
+    finally:
+        file.file.close()
+    # no-transform: Cloudflare does not compress it, so the spaces are not held back in a buffer
+    return StreamingResponse(_answer_when_done(work), media_type="application/json",
+                             headers={"Cache-Control": "no-store, no-transform"})

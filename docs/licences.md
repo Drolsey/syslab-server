@@ -144,7 +144,7 @@ the AGPL would trigger.
 | Qwen3-Embedding-0.6B | Apache-2.0 | Yes | **verified**, see first table |
 | Qwen3-Reranker-0.6B | Apache-2.0 | Yes | unverified; optional component |
 | BAAI/bge-base-en-v1.5 | MIT | Yes | unverified; Step 5.1 comparison candidate, **not selected** (18 September, `docs/models.md`) — remains unverified and benchmark-only, nothing to clear unless it is reconsidered |
-| faster-whisper | MIT | Yes | unverified |
+| faster-whisper | MIT | Yes | **verified 1 December 2026** from the 1.2.1 wheel's LICENSE (SYSTRAN). Model `Systran/faster-whisper-base.en`: MIT per its model card (OpenAI's Whisper weights, MIT). PyAV 15.1.0: BSD-3-Clause; its wheel bundles FFmpeg built LGPL-3.0+ (no `--enable-gpl`). Step 6, `docs/plans/step-06-speech.md` |
 | Kokoro-82M | Apache-2.0 | Yes | unverified — **verify before Step 6**, it is the default |
 | Silero VAD | MIT | Yes | unverified |
 | sqlite-vec | Apache-2.0 **and** MIT, dual | Yes | **verified 18 September 2026** — both LICENSE files read in full by Amro. See the note below |

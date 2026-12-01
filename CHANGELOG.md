@@ -18,6 +18,14 @@ alters an on-disk layout**, because that is what a restore from backup has to ma
 ## [Unreleased]
 
 ### Added
+- **Step 6 (part): `POST /v1/minutes/transcribe`, 1 December 2026.** Speech to text for the
+  Meeting Minutes phone app: a recording in, `{"segments": [{start_ms, end_ms, text}]}` out,
+  behind the same token check as `/v1/chat/completions`. faster-whisper `base.en` int8 on the
+  CPU (the GPU has no room next to Gemma), one at a time (503 when busy), 413 over 2 hours,
+  415 when it is not audio. Answers with JSON-legal spaces every 15 s while it works, so
+  Cloudflare's 100-second origin timeout does not cut long recordings off. New dependencies
+  faster-whisper 1.2.1 (MIT) and av pinned to 15.1.0 (BSD-3-Clause, FFmpeg LGPL-3.0+); see
+  `docs/plans/step-06-speech.md` and `docs/licences.md`.
 - **Step 11 (v2): the operator dashboard at `/admin`, LAN-only pre-production beta,
   28 September 2026.** Personal operator accounts (`scripts/operator_account.py`, scrypt
   hashes, 12-hour sessions stored as SHA-256), a sign-in throttle shared with the tenant login
