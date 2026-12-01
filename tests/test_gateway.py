@@ -8,10 +8,14 @@ The model server itself is not under test -- llm.raw_request is replaced.
 
 from __future__ import annotations
 
+import base64
 import io
 import json
+import urllib.error
+import urllib.parse
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app import config, gateway, llm, main
@@ -122,6 +126,8 @@ def test_with_no_tokens_configured_the_plane_refuses_everyone(monkeypatch, clien
 ISSUER = "https://cognito-idp.eu-west-1.amazonaws.com/eu-west-1_TESTPOOL"
 MINUTES_CLIENT = "minutes-desktop-client"
 GROUP = "meeting-minutes"
+LOGIN = "https://auth.example.com"
+SECRET = "minutes-client-secret"
 
 
 def _rsa_key():
@@ -150,6 +156,8 @@ def cognito(monkeypatch):
     monkeypatch.setattr(gateway, "COGNITO_ISSUER", ISSUER)
     monkeypatch.setattr(gateway, "COGNITO_MINUTES_CLIENT_ID", MINUTES_CLIENT)
     monkeypatch.setattr(gateway, "COGNITO_MINUTES_GROUP", GROUP)
+    monkeypatch.setattr(gateway, "COGNITO_DOMAIN", LOGIN)
+    monkeypatch.setattr(gateway, "COGNITO_MINUTES_CLIENT_SECRET", SECRET)
     monkeypatch.setattr(gateway, "_fetch_jwks", fetch)
     monkeypatch.setattr(gateway, "_jwks", {"at": 0.0, "keys": {}})
     return fetches
@@ -549,3 +557,77 @@ def test_the_inference_plane_sets_no_tenant(client, monkeypatch):
     client.post("/v1/chat/completions", json=ASK)
     with pytest.raises(context.NoTenantError):
         context.current_tenant()
+
+
+# --- The app's sign-in broker (/v1/minutes/oauth2/*) ----------------------
+
+
+@pytest.fixture
+def login(monkeypatch):
+    """Cognito's token endpoint, faked at the one seam. Returns the calls it got."""
+    calls = []
+
+    def post(url, body, headers):
+        calls.append({"url": url, "form": dict(urllib.parse.parse_qsl(body.decode())), "headers": headers})
+        return 200, b'{"access_token": "a"}', "application/json"
+
+    monkeypatch.setattr(gateway, "_cognito_post", post)
+    return calls
+
+
+def test_the_code_exchange_gets_the_secret_and_only_known_fields(cognito, login, stranger):
+    response = stranger.post("/v1/minutes/oauth2/token", data={
+        "grant_type": "authorization_code", "code": "c", "redirect_uri": "http://localhost:53682/callback",
+        "code_verifier": "v", "client_id": "another-client", "scope": "aws.cognito.signin.user.admin"})
+    assert response.status_code == 200 and response.json() == {"access_token": "a"}
+    assert response.headers["cache-control"] == "no-store"
+    [call] = login
+    assert call["url"] == f"{LOGIN}/oauth2/token"
+    assert call["form"] == {"grant_type": "authorization_code", "code": "c", "code_verifier": "v",
+                            "redirect_uri": "http://localhost:53682/callback", "client_id": MINUTES_CLIENT}
+    assert call["headers"]["Authorization"] == "Basic " + base64.b64encode(f"{MINUTES_CLIENT}:{SECRET}".encode()).decode()
+
+
+def test_refresh_and_revoke_go_through_too(cognito, login, stranger):
+    stranger.post("/v1/minutes/oauth2/token", data={"grant_type": "refresh_token", "refresh_token": "r"})
+    stranger.post("/v1/minutes/oauth2/revoke", data={"token": "r"})
+    assert [c["url"] for c in login] == [f"{LOGIN}/oauth2/token", f"{LOGIN}/oauth2/revoke"]
+    assert login[1]["form"] == {"token": "r", "client_id": MINUTES_CLIENT}
+
+
+@pytest.mark.parametrize("grant", ["client_credentials", "password", None])
+def test_other_grants_never_reach_cognito(cognito, login, stranger, grant):
+    response = stranger.post("/v1/minutes/oauth2/token", data={"grant_type": grant} if grant else {})
+    assert response.status_code == 400 and not login
+
+
+def test_cognitos_refusal_reaches_the_app_as_is(cognito, stranger, monkeypatch):
+    monkeypatch.setattr(gateway, "_cognito_post", lambda *a: (400, b'{"error":"invalid_grant"}', "application/json"))
+    response = stranger.post("/v1/minutes/oauth2/token", data={"grant_type": "refresh_token", "refresh_token": "old"})
+    assert response.status_code == 400 and response.json() == {"error": "invalid_grant"}
+
+
+def test_a_public_client_sends_no_secret(cognito, login, stranger, monkeypatch):
+    monkeypatch.setattr(gateway, "COGNITO_MINUTES_CLIENT_SECRET", "")
+    stranger.post("/v1/minutes/oauth2/token", data={"grant_type": "refresh_token", "refresh_token": "r"})
+    assert "Authorization" not in login[0]["headers"]
+
+
+def test_the_broker_is_off_until_accounts_are_on(login, stranger):
+    assert stranger.post("/v1/minutes/oauth2/token", data={"grant_type": "refresh_token"}).status_code == 404
+    assert not login
+
+
+def test_only_token_and_revoke_are_brokered(cognito, login, stranger):
+    assert stranger.post("/v1/minutes/oauth2/userInfo", data={}).status_code == 404
+    assert not login
+
+
+def test_an_unreachable_login_is_a_502(monkeypatch):
+    def down(*a, **k):
+        raise urllib.error.URLError("no route")
+
+    monkeypatch.setattr(gateway.urllib.request, "urlopen", down)
+    with pytest.raises(HTTPException) as refused:
+        gateway._cognito_post(f"{LOGIN}/oauth2/token", b"", {})
+    assert refused.value.status_code == 502
