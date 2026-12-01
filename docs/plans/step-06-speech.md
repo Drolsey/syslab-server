@@ -100,6 +100,9 @@ Zen 5; harmless for the app, which only orders and stamps by them.
   whitespace is valid JSON; the app's `JSON.parse` takes it). `Cache-Control: no-transform`
   stops Cloudflare compressing, and so buffering, those spaces. Seen working through the
   tunnel on 1 December (3 spaces before the JSON on the 74 s run), but that run ended
-  before 100 s, so a request **past** the limit is still unproven: try a 60-minute file. The cost: a failure
+  before 100 s. **Proven past the limit the same day** with the 60-minute file: HTTP 200 after
+  107 s, 5 keep-alive spaces, 1,199 segments ending at 60.0 min. First byte at 40 s (upload
+  and decode happen before the status is sent); a 2-hour upload on a slow phone link could
+  push that part toward 100 s, which is the one place left where a 524 could come from. The cost: a failure
   during transcription can no longer change the status, so the app sees a cut-off body
   ("could not read") rather than a `detail`.
