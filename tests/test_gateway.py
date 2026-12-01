@@ -214,6 +214,13 @@ def test_a_signed_in_user_outside_the_group_is_told_so(cognito, stranger, groups
     assert response.status_code == 403  # not 401: signing in again would not help
 
 
+@pytest.mark.parametrize("groups", [[], None])
+def test_with_no_group_set_any_signed_in_user_is_let_in(cognito, stranger, monkeypatch, groups):
+    monkeypatch.setattr(gateway, "COGNITO_MINUTES_GROUP", "")
+    capture_payload(monkeypatch, FakeResponse(completion()))
+    assert ask_with(stranger, access_token(**{"cognito:groups": groups})).status_code == 200
+
+
 def test_made_up_kids_do_not_turn_every_request_into_a_fetch(cognito, stranger):
     for n in range(5):
         ask_with(stranger, access_token(kid=f"made-up-{n}"))

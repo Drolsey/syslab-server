@@ -212,11 +212,12 @@ GATEWAY_TOKENS = {t.strip() for t in _env("GATEWAY_TOKENS", "").split(",") if t.
 GATEWAY_RATE_LIMIT_PER_MINUTE = int(_env("GATEWAY_RATE_LIMIT_PER_MINUTE", "60"))
 # Sys.Lab accounts (AWS Cognito, auth.systemslab.app) for the Meeting Minutes
 # desktop app: a signed-in user's ACCESS token is accepted beside GATEWAY_TOKENS
-# when all three are set. The pool is shared by every Sys.Lab product, so the
-# client ID and the group are what keep other products' users off the GPU.
+# when the issuer and client ID are set. The pool is shared by every Sys.Lab
+# product: with the group empty, any account signed in through that client is
+# let in (the per-user rate limit still applies).
 #   COGNITO_ISSUER             https://cognito-idp.<region>.amazonaws.com/<pool id>
 #   COGNITO_MINUTES_CLIENT_ID  the Meeting Minutes app client
-#   COGNITO_MINUTES_GROUP      the Cognito group allowed in, e.g. meeting-minutes
+#   COGNITO_MINUTES_GROUP      optional: only this Cognito group is let in
 COGNITO_ISSUER = _env("COGNITO_ISSUER", "").strip().rstrip("/")
 COGNITO_MINUTES_CLIENT_ID = _env("COGNITO_MINUTES_CLIENT_ID", "").strip()
 COGNITO_MINUTES_GROUP = _env("COGNITO_MINUTES_GROUP", "").strip()
