@@ -53,7 +53,7 @@ JWKS_REFRESH_SECONDS = 60
 
 
 def _cognito_configured() -> bool:
-    return bool(COGNITO_ISSUER and COGNITO_MINUTES_CLIENT_ID and COGNITO_MINUTES_GROUP)
+    return bool(COGNITO_ISSUER and COGNITO_MINUTES_CLIENT_ID)
 
 
 def _fetch_jwks(issuer: str) -> dict:
@@ -100,7 +100,7 @@ def _cognito_user(candidate: str) -> str:
     if claims.get("token_use") != "access" or claims.get("client_id") != COGNITO_MINUTES_CLIENT_ID:
         raise HTTPException(401, "Invalid or missing bearer token.")
     groups = claims.get("cognito:groups")
-    if not isinstance(groups, list) or COGNITO_MINUTES_GROUP not in groups:
+    if COGNITO_MINUTES_GROUP and (not isinstance(groups, list) or COGNITO_MINUTES_GROUP not in groups):
         raise HTTPException(403, "This Sys.Lab account has no Meeting Minutes access.")
     return claims["sub"]
 
