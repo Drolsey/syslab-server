@@ -76,7 +76,7 @@ once on syslab after deploying, and try `WHISPER_THREADS = 16` there if the time
 
 1. `git pull`, then `.venv/bin/pip install -r requirements.txt` (adds faster-whisper,
    ctranslate2, av, onnxruntime; CPU wheels, no CUDA).
-2. Fetch the model once so the first phone upload does not wait for it:
+2. Fetch the model once (into `~/.cache/faster-whisper`, not the root-owned vLLM cache) so the first phone upload does not wait for it:
    `.venv/bin/python -c "from app import gateway; gateway._whisper()"`.
 3. `sudo systemctl restart syslab-server@syslab`.
 4. Check: `curl -H "Authorization: Bearer $KEY" -F file=@short.m4a https://ai.systemslab.app/v1/minutes/transcribe`.

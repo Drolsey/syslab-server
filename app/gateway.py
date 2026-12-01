@@ -33,6 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import defaultdict
+from pathlib import Path
 from typing import Any, Iterator
 
 import av
@@ -388,6 +389,8 @@ def chat_completions(body: ChatCompletionRequest):
 # docs/plans/step-06-speech.md has why it is faster-whisper on the CPU.
 WHISPER_MODEL = "Systran/faster-whisper-base.en"
 WHISPER_REVISION = "3d3d5dee26484f91867d81cb899cfcf72b96be6c"
+# Not ~/.cache/huggingface: on syslab that is the vLLM containers' bind mount, written by root.
+WHISPER_CACHE = Path.home() / ".cache" / "faster-whisper"
 WHISPER_THREADS = 8
 MAX_RECORDING_SECONDS = 2 * 60 * 60
 KEEPALIVE_SECONDS = 15
@@ -398,7 +401,8 @@ _speech = concurrent.futures.ThreadPoolExecutor(max_workers=1)
 @functools.cache
 def _whisper() -> WhisperModel:
     return WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8",
-                        cpu_threads=WHISPER_THREADS, revision=WHISPER_REVISION)
+                        cpu_threads=WHISPER_THREADS, revision=WHISPER_REVISION,
+                        download_root=str(WHISPER_CACHE))
 
 
 def _vocabulary_prompt(vocabulary: str) -> str | None:
