@@ -43,6 +43,10 @@ fastapi==0.115.4
 uvicorn[standard]==0.32.0
 python-multipart==0.0.12
 python-dotenv==1.0.1
+# Speech for the Meeting Minutes phone app (/v1/minutes/transcribe, docs/plans/step-06-speech.md).
+# Pulls in ctranslate2 (MIT), av (BSD-3-Clause; its wheel bundles FFmpeg, LGPL-3.0+, no --enable-gpl) and onnxruntime (MIT). CPU only.
+faster-whisper==1.2.1     # MIT, verified 1 Dec 2026 from its LICENSE file
+av==15.1.0                # pinned: 1.2.1 passes av.open(metadata_errors=), which av 19 no longer takes (TypeError on every file)
 PyJWT[crypto]==2.15.1     # MIT -- Sys.Lab (Cognito) access tokens on /v1, app/gateway.py
 
 # Optional: read-only access to a customer PostgreSQL database

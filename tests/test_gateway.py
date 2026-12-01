@@ -631,3 +631,95 @@ def test_an_unreachable_login_is_a_502(monkeypatch):
     with pytest.raises(HTTPException) as refused:
         gateway._cognito_post(f"{LOGIN}/oauth2/token", b"", {})
     assert refused.value.status_code == 502
+
+
+# --- Speech for the phone app (/v1/minutes/transcribe) ---------------------
+
+
+def _wav(seconds: float) -> bytes:
+    import wave
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+        w.writeframes(b"\0\0" * int(seconds * 16000))
+    return out.getvalue()
+
+
+class FakeWhisper:
+    """faster-whisper's model, faked: the decode is real, the model is not."""
+
+    def __init__(self, *runs):
+        self.runs, self.calls = list(runs), []
+
+    def transcribe(self, audio, **options):
+        self.calls.append(options)
+        texts = self.runs.pop(0)
+        return iter(type("S", (), {"start": i, "end": i + 0.5, "text": f" {t}"}) for i, t in enumerate(texts)), None
+
+
+@pytest.fixture
+def whisper(monkeypatch):
+    def use(*runs):
+        fake = FakeWhisper(*runs)
+        monkeypatch.setattr(gateway, "_whisper", lambda: fake)
+        return fake
+    return use
+
+
+def _upload(client, data: bytes, **form):
+    return client.post("/v1/minutes/transcribe", files={"file": ("call.m4a", data)}, data=form)
+
+
+def test_a_recording_becomes_timed_lines_with_the_vocabulary_in_every_window(client, whisper):
+    fake = whisper(["Hello Amro.", "Next item."])
+    response = _upload(client, _wav(1), prompt=" Amro, syslab\nVICC;; ")
+    assert response.status_code == 200
+    assert response.json() == {"segments": [{"start_ms": 0, "end_ms": 500, "text": "Hello Amro."},
+                                            {"start_ms": 1000, "end_ms": 1500, "text": "Next item."}]}
+    assert fake.calls == [{"language": "en", "hotwords": "Amro, syslab, VICC.", "condition_on_previous_text": True}]
+
+
+def test_transcription_needs_a_token(stranger, whisper):
+    fake = whisper([])
+    assert _upload(stranger, _wav(1)).status_code == 401 and not fake.calls
+
+
+def test_a_looping_transcript_is_transcribed_again_without_its_own_lines(client, whisper):
+    fake = whisper(["Let us move on now."] * 5, ["Fine."])
+    assert _upload(client, _wav(1)).json()["segments"][0]["text"] == "Fine."
+    assert [c["condition_on_previous_text"] for c in fake.calls] == [True, False]
+    assert fake.calls[0]["hotwords"] is None
+
+
+def test_short_answers_repeating_are_not_a_loop():
+    assert not gateway._looping([{"text": "Yeah."}] * 8)
+    assert gateway._looping([{"text": "a b c"}] * 5) and not gateway._looping([{"text": "a b c"}] * 4)
+
+
+def test_a_file_that_is_not_audio_is_a_415_and_frees_the_slot(client, whisper):
+    whisper(["Fine."])
+    response = _upload(client, b"not audio at all")
+    assert response.status_code == 415 and response.json()["detail"]
+    assert _upload(client, _wav(1)).status_code == 200
+
+
+def test_a_recording_over_the_limit_is_a_413(client, whisper, monkeypatch):
+    fake = whisper()
+    monkeypatch.setattr(gateway, "MAX_RECORDING_SECONDS", 1)
+    assert _upload(client, _wav(2)).status_code == 413 and not fake.calls
+
+
+def test_a_second_recording_while_one_runs_is_a_503(client, whisper):
+    fake = whisper()
+    with gateway._transcribing:
+        response = _upload(client, _wav(1))
+    assert response.status_code == 503 and "Try again" in response.json()["detail"] and not fake.calls
+
+
+def test_a_long_transcription_keeps_the_connection_alive_with_json_whitespace(client, monkeypatch):
+    import time
+    monkeypatch.setattr(gateway, "KEEPALIVE_SECONDS", 0.01)
+    monkeypatch.setattr(gateway, "_transcribe", lambda *a, **k: time.sleep(0.1) or [])
+    response = _upload(client, _wav(1))
+    assert response.text.startswith(" ") and response.json() == {"segments": []}
+    assert "no-transform" in response.headers["cache-control"]
