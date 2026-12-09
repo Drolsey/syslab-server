@@ -70,11 +70,14 @@ alters an on-disk layout**, because that is what a restore from backup has to ma
   - **Why:** memory, not positions, was the limit. The model's config allows 262144 positions,
     so YaRN would add nothing. The BF16 measurement (32,805 tokens in 6.9 GB) fits ~1.4 GiB
     fixed for the sliding-window layers plus ~160 KiB per token; FP8 halves both.
-  - **Projected, not yet measured:** ~75K KV tokens, one full 64K request at a time. Record
-    the startup log's "GPU KV cache size" here. If startup fails on the attention backend,
-    try `--attention-backend TRITON_ATTN`; if it fails on memory, go back to 32768.
-  - **Quality:** FP8 KV is untested on this workload. The Step 12 suites (SQL, traps, routing)
-    are the check before relying on it; the risk is exact strings in SQL and tool arguments.
+  - **Measured:** 94,437 KV tokens in the 6.9 GB cap, 1.44x at a full 64K request. The
+    projection said ~75K and was low. It started without an attention-backend flag. The
+    vision entry above has since cut the cap to 5.5 GB (69,918 tokens).
+  - **Quality on FP8:** result-checked SQL 140/140 at temperature 1.0 and 140/140 at 0.5
+    (27 November, 28 cases × 5), so exact strings held. Traps 49/50 (26 November, the
+    ungrounded-name variant) and document routing 218 and 220/240 (7 December) are not
+    like-for-like with the BF16 run: the graders and the app changed in between. Reports:
+    `database-agent/evals/results/`.
 - **Model: Qwen/Qwen3-14B-AWQ → google/gemma-4-31B-it-qat-w4a16-ct, 9 November 2026.**
   - **What changed:** revision `52f3f65b`, Apache-2.0, text only. The window stays at 32768.
     Memory: `--kv-cache-memory-bytes 6900000000` and `--gpu-memory-utilization 0.86` (was
